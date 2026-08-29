@@ -1046,10 +1046,51 @@ function readServerUrl(){
 let GAS_URL = readServerUrl();
 const SHEET_ID = new URLSearchParams(location.search).get('sid') || '';
 
+
+/* 다른 주소(깃허브 등)에서 열려도 막히지 않는 통로 */
+function gasJsonp(params, timeoutMs){
+  return new Promise(function(resolve){
+    if(!GAS_URL){ resolve(null); return; }
+    var cb='__mgCb'+Date.now()+'_'+Math.floor(Math.random()*1e6);
+    var s=document.createElement('script');
+    var done=false;
+    function cleanup(){
+      try{ delete window[cb]; }catch(e){ window[cb]=undefined; }
+      if(s.parentNode) s.parentNode.removeChild(s);
+    }
+    window[cb]=function(d){ if(done)return; done=true; cleanup(); resolve(d); };
+    s.onerror=function(){ if(done)return; done=true; cleanup(); resolve(null); };
+    setTimeout(function(){ if(done)return; done=true; cleanup(); resolve(null); }, timeoutMs||15000);
+    var qs=Object.keys(params||{}).map(function(k){
+      var v=params[k];
+      if(typeof v==='object') v=JSON.stringify(v);
+      return encodeURIComponent(k)+'='+encodeURIComponent(v);
+    }).join('&');
+    s.src=GAS_URL+(GAS_URL.indexOf('?')<0?'?':'&')+(qs?qs+'&':'')+'callback='+cb;
+    document.body.appendChild(s);
+  });
+}
+
 async function postBackend(payload){
   if(!GAS_URL) return null;
   /* 모든 API 호출에 sid 자동 첨부 → 백엔드가 그 시트에 기록 */
   if(SHEET_ID && !payload.sid) payload.sid = SHEET_ID;
+
+  /* 읽기 요청은 막히지 않는 통로로 보냅니다. */
+  if(payload.action==='getStudents' || payload.action==='getMyRecords'){
+    var q={ action:payload.action };
+    if(payload.sid) q.sid=payload.sid;
+    if(payload.name) q.name=payload.name;
+    var got=await gasJsonp(q);
+    if(got) return got;
+  }
+  /* 짧은 저장도 막히지 않는 통로를 먼저 씁니다. */
+  var body='';
+  try{ body=JSON.stringify(payload); }catch(e){ body=''; }
+  if(body && body.length<1500 && payload.action!=='saveAudio'){
+    var viaGet=await gasJsonp({ payload:body, sid:payload.sid||'' });
+    if(viaGet && viaGet.ok) return viaGet;
+  }
   try{
     const res=await fetch(GAS_URL,{
       method:'POST',mode:'cors',redirect:'follow',
